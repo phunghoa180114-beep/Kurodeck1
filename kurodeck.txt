@@ -1,0 +1,1009 @@
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+
+local player = Players.LocalPlayer or Players.PlayerAdded:Wait()
+local playerGui = player:WaitForChild("PlayerGui")
+
+local oldGui = playerGui:FindFirstChild("CustomColorHub")
+if oldGui then oldGui:Destroy() end
+
+-- Hai màu mặc định bất khả xâm phạm (không thể xóa)
+local lockedColors: { Color3 } = {
+	Color3.fromRGB(255, 255, 255), -- Trắng (W)
+	Color3.fromRGB(16, 16, 20)     -- Đen (B)
+}
+
+local addedColors: { Color3 } = {}     -- Không giới hạn số lượng màu thêm
+local confirmedColors: { Color3 } = {} -- Danh sách màu đã xác nhận (bấm để gỡ)
+
+local groupAssignments: { [string]: Color3? } = {
+	ParticleTrail = nil,
+	BeamLight = nil,
+	PartMesh = nil
+}
+
+local activeGroupKey: string = "ParticleTrail"
+local isApplied: boolean = false
+
+local currentHue: number = 0
+local currentSat: number = 0.85
+local currentVal: number = 1
+local selectedColor: Color3 = Color3.fromHSV(currentHue, currentSat, currentVal)
+
+local originalData = {}
+local watchedRoots: { [Instance]: boolean } = {}
+
+local function getGroupKeyForObject(obj: Instance): string?
+	if obj:IsA("ParticleEmitter") or obj:IsA("Trail") then
+		return "ParticleTrail"
+	elseif obj:IsA("Beam") or obj:IsA("Light") then
+		return "BeamLight"
+	elseif obj:IsA("BasePart") or obj:IsA("Highlight") or obj:IsA("Decal") or obj:IsA("Texture") then
+		return "PartMesh"
+	end
+	return nil
+end
+
+local function getColorForObject(obj: Instance): Color3?
+	if not isApplied then return nil end
+	local groupKey = getGroupKeyForObject(obj)
+	if not groupKey then return nil end
+	return groupAssignments[groupKey] or selectedColor
+end
+
+-- ==================== TẠO SCREENGUI & MENU ĐẸP HƠN ====================
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "CustomColorHub"
+screenGui.ResetOnSpawn = false
+screenGui.IgnoreGuiInset = true
+screenGui.DisplayOrder = 999
+screenGui.Parent = playerGui
+
+local mainFrame = Instance.new("Frame")
+mainFrame.Size = UDim2.new(0, 700, 0, 320)
+mainFrame.Position = UDim2.new(0.5, -350, 0.5, -160)
+mainFrame.BackgroundColor3 = Color3.fromRGB(14, 16, 23)
+mainFrame.BorderSizePixel = 0
+mainFrame.Active = true
+mainFrame.Parent = screenGui
+
+local mainCorner = Instance.new("UICorner")
+mainCorner.CornerRadius = UDim.new(0, 20)
+mainCorner.Parent = mainFrame
+
+local mainStroke = Instance.new("UIStroke")
+mainStroke.Thickness = 2.6
+mainStroke.Parent = mainFrame
+
+local rgbGradient = Instance.new("UIGradient")
+rgbGradient.Color = ColorSequence.new({
+	ColorSequenceKeypoint.new(0.00, Color3.fromRGB(255, 65, 108)),
+	ColorSequenceKeypoint.new(0.25, Color3.fromRGB(255, 190, 50)),
+	ColorSequenceKeypoint.new(0.50, Color3.fromRGB(45, 230, 170)),
+	ColorSequenceKeypoint.new(0.75, Color3.fromRGB(72, 185, 255)),
+	ColorSequenceKeypoint.new(1.00, Color3.fromRGB(180, 85, 255))
+})
+rgbGradient.Parent = mainStroke
+
+RunService.RenderStepped:Connect(function(dt)
+	rgbGradient.Rotation = (rgbGradient.Rotation + dt * 80) % 360
+end)
+
+-- Thanh tiêu đề có dải phân cách tinh tế
+local headerBg = Instance.new("Frame")
+headerBg.Size = UDim2.new(1, -24, 0, 38)
+headerBg.Position = UDim2.new(0, 12, 0, 10)
+headerBg.BackgroundColor3 = Color3.fromRGB(22, 25, 36)
+headerBg.BorderSizePixel = 0
+headerBg.Parent = mainFrame
+
+local headerCorner = Instance.new("UICorner")
+headerCorner.CornerRadius = UDim.new(0, 12)
+headerCorner.Parent = headerBg
+
+local titleLabel = Instance.new("TextLabel")
+titleLabel.Size = UDim2.new(1, -104, 1, 0)
+titleLabel.Position = UDim2.new(0, 14, 0, 0)
+titleLabel.BackgroundTransparency = 1
+titleLabel.Text = "STUDIO COLOR HUB • TỌA ĐỘ • KHÔNG GIỚI HẠN MÀU"
+titleLabel.TextXAlignment = Enum.TextXAlignment.Left
+titleLabel.TextColor3 = Color3.fromRGB(242, 246, 255)
+titleLabel.Font = Enum.Font.GothamBold
+titleLabel.TextSize = 13
+titleLabel.Parent = headerBg
+
+-- ==================== KÉO THẢ MENU CHÍNH ====================
+local pickingWheel = false
+local pickingValue = false
+
+do
+	local draggingMain = false
+	local dragStart = Vector2.zero
+	local startPos = UDim2.new()
+
+	mainFrame.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 and not pickingWheel and not pickingValue then
+			draggingMain = true
+			dragStart = Vector2.new(input.Position.X, input.Position.Y)
+			startPos = mainFrame.Position
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if draggingMain and input.UserInputType == Enum.UserInputType.MouseMovement then
+			local delta = Vector2.new(input.Position.X, input.Position.Y) - dragStart
+			mainFrame.Position = UDim2.new(
+				startPos.X.Scale,
+				startPos.X.Offset + delta.X,
+				startPos.Y.Scale,
+				startPos.Y.Offset + delta.Y
+			)
+		end
+	end)
+
+	UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+			draggingMain = false
+		end
+	end)
+end
+
+-- ==================== NÚT THU NHỎ HÌNH TRÒN KÉO THẢ ====================
+local miniCircle = Instance.new("TextButton")
+miniCircle.Size = UDim2.new(0, 54, 0, 54)
+miniCircle.Position = UDim2.new(0.5, -27, 0.75, -27)
+miniCircle.BackgroundColor3 = Color3.fromRGB(20, 23, 32)
+miniCircle.Text = "M"
+miniCircle.TextColor3 = Color3.fromRGB(255, 255, 255)
+miniCircle.Font = Enum.Font.GothamBold
+miniCircle.TextSize = 20
+miniCircle.Visible = false
+miniCircle.ZIndex = 20
+miniCircle.Parent = screenGui
+
+local miniCorner = Instance.new("UICorner")
+miniCorner.CornerRadius = UDim.new(1, 0)
+miniCorner.Parent = miniCircle
+
+local miniStroke = Instance.new("UIStroke")
+miniStroke.Thickness = 2.4
+miniStroke.Parent = miniCircle
+
+local miniGradient = Instance.new("UIGradient")
+miniGradient.Color = rgbGradient.Color
+miniGradient.Parent = miniStroke
+
+RunService.RenderStepped:Connect(function(dt)
+	if miniCircle.Visible then
+		miniGradient.Rotation = (miniGradient.Rotation + dt * 110) % 360
+	end
+end)
+
+do
+	local draggingCircle = false
+	local dragMoved = false
+	local dragStartPos = Vector2.zero
+	local startGuiPos = UDim2.new()
+
+	miniCircle.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+			draggingCircle = true
+			dragMoved = false
+			dragStartPos = Vector2.new(input.Position.X, input.Position.Y)
+			startGuiPos = miniCircle.Position
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if draggingCircle and input.UserInputType == Enum.UserInputType.MouseMovement then
+			local delta = Vector2.new(input.Position.X, input.Position.Y) - dragStartPos
+			if delta.Magnitude > 5 then
+				dragMoved = true
+			end
+			miniCircle.Position = UDim2.new(
+				startGuiPos.X.Scale,
+				startGuiPos.X.Offset + delta.X,
+				startGuiPos.Y.Scale,
+				startGuiPos.Y.Offset + delta.Y
+			)
+		end
+	end)
+
+	UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 and draggingCircle then
+			draggingCircle = false
+			if not dragMoved then
+				miniCircle.Visible = false
+				mainFrame.Visible = true
+			end
+		end
+	end)
+end
+
+-- ==================== LƯU GỐC & ĐỔI MÀU ====================
+local function backupInstance(obj: Instance)
+	if originalData[obj] then return end
+	if obj:IsA("MeshPart") then
+		originalData[obj] = { Kind = "MeshPart", Color = obj.Color, TextureID = obj.TextureID }
+	elseif obj:IsA("BasePart") or obj:IsA("Decal") or obj:IsA("Texture") or obj:IsA("Light") then
+		originalData[obj] = { Kind = "ColorProp", Color = obj.Color }
+	elseif obj:IsA("ParticleEmitter") or obj:IsA("Trail") or obj:IsA("Beam") then
+		originalData[obj] = { Kind = "ColorSeq", Color = obj.Color }
+	elseif obj:IsA("Highlight") then
+		originalData[obj] = { Kind = "Highlight", FillColor = obj.FillColor, OutlineColor = obj.OutlineColor }
+	end
+end
+
+local function colorizeObjectWithAssignedColor(obj: Instance)
+	local targetColor = getColorForObject(obj)
+	if not targetColor then return end
+
+	backupInstance(obj)
+	if obj:IsA("MeshPart") then
+		obj.TextureID = ""
+		obj.Color = targetColor
+	elseif obj:IsA("BasePart") or obj:IsA("Decal") or obj:IsA("Texture") or obj:IsA("Light") then
+		obj.Color = targetColor
+	elseif obj:IsA("ParticleEmitter") or obj:IsA("Trail") or obj:IsA("Beam") then
+		obj.Color = ColorSequence.new(targetColor)
+	elseif obj:IsA("Highlight") then
+		obj.FillColor = targetColor
+		obj.OutlineColor = targetColor
+	end
+end
+
+local function colorizeTree(rootObj: Instance)
+	colorizeObjectWithAssignedColor(rootObj)
+	for _, desc in ipairs(rootObj:GetDescendants()) do
+		colorizeObjectWithAssignedColor(desc)
+	end
+end
+
+local function applyAssignedColorsEverywhere()
+	if not isApplied then return end
+	local character = player.Character
+	if character then
+		for _, item in ipairs(character:GetChildren()) do
+			if item:IsA("Tool") then
+				colorizeTree(item)
+			end
+		end
+	end
+	local backpack = player:FindFirstChild("Backpack")
+	if backpack then
+		for _, item in ipairs(backpack:GetChildren()) do
+			if item:IsA("Tool") then
+				colorizeTree(item)
+			end
+		end
+	end
+	for rootObj in pairs(watchedRoots) do
+		if rootObj and rootObj.Parent then
+			colorizeTree(rootObj)
+		else
+			watchedRoots[rootObj] = nil
+		end
+	end
+end
+
+local function resetAllColors()
+	for obj, data in pairs(originalData) do
+		if obj and obj.Parent then
+			if data.Kind == "MeshPart" then
+				obj.TextureID = data.TextureID
+				obj.Color = data.Color
+			elseif data.Kind == "ColorProp" then
+				obj.Color = data.Color
+			elseif data.Kind == "ColorSeq" then
+				obj.Color = data.Color
+			elseif data.Kind == "Highlight" then
+				obj.FillColor = data.FillColor
+				obj.OutlineColor = data.OutlineColor
+			end
+		end
+	end
+	table.clear(originalData)
+end
+
+local function watchEffectRoot(rootObj: Instance)
+	if watchedRoots[rootObj] then return end
+	watchedRoots[rootObj] = true
+	colorizeTree(rootObj)
+
+	local conn: RBXScriptConnection?
+	conn = rootObj.DescendantAdded:Connect(function(desc)
+		if isApplied then
+			colorizeObjectWithAssignedColor(desc)
+		end
+	end)
+
+	task.spawn(function()
+		for _ = 1, 48 do
+			task.wait(0.25)
+			if not rootObj or not rootObj.Parent then
+				break
+			end
+			if isApplied then
+				colorizeTree(rootObj)
+			end
+		end
+		if conn then
+			conn:Disconnect()
+		end
+		watchedRoots[rootObj] = nil
+	end)
+end
+
+-- Nút thu nhỏ (-) và đóng (X)
+local minBtn = Instance.new("TextButton")
+minBtn.Size = UDim2.new(0, 34, 0, 26)
+minBtn.Position = UDim2.new(1, -82, 0.5, -13)
+minBtn.BackgroundColor3 = Color3.fromRGB(55, 62, 86)
+minBtn.Text = "-"
+minBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+minBtn.Font = Enum.Font.GothamBold
+minBtn.TextSize = 18
+minBtn.Parent = headerBg
+
+local minCorner = Instance.new("UICorner")
+minCorner.CornerRadius = UDim.new(0, 8)
+minCorner.Parent = minBtn
+
+minBtn.MouseButton1Click:Connect(function()
+	mainFrame.Visible = false
+	miniCircle.Position = UDim2.new(
+		mainFrame.Position.X.Scale,
+		mainFrame.Position.X.Offset + mainFrame.Size.X.Offset - 64,
+		mainFrame.Position.Y.Scale,
+		mainFrame.Position.Y.Offset
+	)
+	miniCircle.Visible = true
+end)
+
+local closeBtn = Instance.new("TextButton")
+closeBtn.Size = UDim2.new(0, 34, 0, 26)
+closeBtn.Position = UDim2.new(1, -42, 0.5, -13)
+closeBtn.BackgroundColor3 = Color3.fromRGB(210, 52, 68)
+closeBtn.Text = "X"
+closeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+closeBtn.Font = Enum.Font.GothamBold
+closeBtn.TextSize = 14
+closeBtn.Parent = headerBg
+
+local closeCorner = Instance.new("UICorner")
+closeCorner.CornerRadius = UDim.new(0, 8)
+closeCorner.Parent = closeBtn
+
+closeBtn.MouseButton1Click:Connect(function()
+	screenGui:Destroy()
+end)
+
+-- ==================== VÒNG TRÒN MÀU + THANH ĐỘ SÁNG TỐI ====================
+local wheelSize = 144
+local colorWheel = Instance.new("Frame")
+colorWheel.Size = UDim2.new(0, wheelSize, 0, wheelSize)
+colorWheel.Position = UDim2.new(0, 20, 0, 58)
+colorWheel.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+colorWheel.BorderSizePixel = 0
+colorWheel.Parent = mainFrame
+
+local wheelCorner = Instance.new("UICorner")
+wheelCorner.CornerRadius = UDim.new(1, 0)
+wheelCorner.Parent = colorWheel
+
+local wheelStroke = Instance.new("UIStroke")
+wheelStroke.Thickness = 2.2
+wheelStroke.Color = Color3.fromRGB(255, 255, 255)
+wheelStroke.Transparency = 0.5
+wheelStroke.Parent = colorWheel
+
+local wheelGradient = Instance.new("UIGradient")
+wheelGradient.Color = ColorSequence.new({
+	ColorSequenceKeypoint.new(0.00, Color3.fromHSV(0.00, 1, 1)),
+	ColorSequenceKeypoint.new(0.17, Color3.fromHSV(0.17, 1, 1)),
+	ColorSequenceKeypoint.new(0.33, Color3.fromHSV(0.33, 1, 1)),
+	ColorSequenceKeypoint.new(0.50, Color3.fromHSV(0.50, 1, 1)),
+	ColorSequenceKeypoint.new(0.67, Color3.fromHSV(0.67, 1, 1)),
+	ColorSequenceKeypoint.new(0.83, Color3.fromHSV(0.83, 1, 1)),
+	ColorSequenceKeypoint.new(1.00, Color3.fromHSV(1.00, 1, 1))
+})
+wheelGradient.Parent = colorWheel
+
+local centerTint = Instance.new("Frame")
+centerTint.Size = UDim2.new(0.45, 0, 0.45, 0)
+centerTint.Position = UDim2.new(0.275, 0, 0.275, 0)
+centerTint.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+centerTint.BackgroundTransparency = 0.68
+centerTint.BorderSizePixel = 0
+centerTint.Parent = colorWheel
+
+local centerTintCorner = Instance.new("UICorner")
+centerTintCorner.CornerRadius = UDim.new(1, 0)
+centerTintCorner.Parent = centerTint
+
+local wheelPicker = Instance.new("Frame")
+wheelPicker.Size = UDim2.new(0, 15, 0, 15)
+wheelPicker.Position = UDim2.new(0.5, -7.5, 0.5, -7.5)
+wheelPicker.BackgroundColor3 = selectedColor
+wheelPicker.BorderSizePixel = 0
+wheelPicker.ZIndex = 5
+wheelPicker.Parent = colorWheel
+
+local pickerCorner = Instance.new("UICorner")
+pickerCorner.CornerRadius = UDim.new(1, 0)
+pickerCorner.Parent = wheelPicker
+
+local pickerStroke = Instance.new("UIStroke")
+pickerStroke.Thickness = 2.2
+pickerStroke.Color = Color3.fromRGB(255, 255, 255)
+pickerStroke.Parent = wheelPicker
+
+local valBar = Instance.new("Frame")
+valBar.Size = UDim2.new(0, 18, 0, wheelSize)
+valBar.Position = UDim2.new(0, 174, 0, 58)
+valBar.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+valBar.BorderSizePixel = 0
+valBar.Parent = mainFrame
+
+local valBarCorner = Instance.new("UICorner")
+valBarCorner.CornerRadius = UDim.new(1, 0)
+valBarCorner.Parent = valBar
+
+local valGradient = Instance.new("UIGradient")
+valGradient.Rotation = 90
+valGradient.Color = ColorSequence.new({
+	ColorSequenceKeypoint.new(0.00, Color3.fromRGB(255, 255, 255)),
+	ColorSequenceKeypoint.new(0.50, Color3.fromRGB(120, 120, 135)),
+	ColorSequenceKeypoint.new(1.00, Color3.fromRGB(12, 12, 16))
+})
+valGradient.Parent = valBar
+
+local valKnob = Instance.new("TextButton")
+valKnob.Size = UDim2.new(0, 22, 0, 12)
+valKnob.Position = UDim2.new(0.5, -11, 0, -6)
+valKnob.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+valKnob.Text = ""
+valKnob.BorderSizePixel = 0
+valKnob.ZIndex = 6
+valKnob.Parent = valBar
+
+local valKnobCorner = Instance.new("UICorner")
+valKnobCorner.CornerRadius = UDim.new(1, 0)
+valKnobCorner.Parent = valKnob
+
+-- Ô xem màu đang chọn + tọa độ X, Y
+local currentColorSwatch = Instance.new("Frame")
+currentColorSwatch.Size = UDim2.new(0, 34, 0, 34)
+currentColorSwatch.Position = UDim2.new(0, 204, 0, 58)
+currentColorSwatch.BackgroundColor3 = selectedColor
+currentColorSwatch.BorderSizePixel = 0
+currentColorSwatch.Parent = mainFrame
+
+local swatchCorner = Instance.new("UICorner")
+swatchCorner.CornerRadius = UDim.new(0, 10)
+swatchCorner.Parent = currentColorSwatch
+
+local function refreshSelectedHSV()
+	selectedColor = Color3.fromHSV(currentHue, currentSat, currentVal)
+	wheelPicker.BackgroundColor3 = selectedColor
+	valKnob.BackgroundColor3 = selectedColor
+	currentColorSwatch.BackgroundColor3 = selectedColor
+end
+
+local function updateFromWheel(mousePos: Vector2)
+	local radius = colorWheel.AbsoluteSize.X / 2
+	if radius <= 0 then return end
+	local center = colorWheel.AbsolutePosition + Vector2.new(radius, radius)
+	local offset = mousePos - center
+	local dist = math.min(offset.Magnitude, radius)
+	currentSat = math.clamp(dist / radius, 0.2, 1)
+
+	local angle = math.atan2(offset.Y, offset.X)
+	currentHue = ((angle + math.pi) / (math.pi * 2)) % 1
+
+	local clampedOffset = offset.Magnitude > radius and (offset.Unit * radius) or offset
+	wheelPicker.Position = UDim2.new(0, radius + clampedOffset.X - 7.5, 0, radius + clampedOffset.Y - 7.5)
+	refreshSelectedHSV()
+end
+
+local function updateFromValueBar(mouseY: number)
+	local topY = valBar.AbsolutePosition.Y
+	local height = valBar.AbsoluteSize.Y
+	if height <= 0 then return end
+	local ratio = math.clamp((mouseY - topY) / height, 0, 1)
+	currentVal = 1 - (ratio * 0.92)
+	valKnob.Position = UDim2.new(0.5, -11, ratio, -6)
+	refreshSelectedHSV()
+end
+
+colorWheel.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 then
+		pickingWheel = true
+		updateFromWheel(Vector2.new(input.Position.X, input.Position.Y))
+	end
+end)
+
+valBar.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 then
+		pickingValue = true
+		updateFromValueBar(input.Position.Y)
+	end
+end)
+
+valKnob.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 then
+		pickingValue = true
+	end
+end)
+
+UserInputService.InputChanged:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseMovement then
+		if pickingWheel then
+			updateFromWheel(Vector2.new(input.Position.X, input.Position.Y))
+		elseif pickingValue then
+			updateFromValueBar(input.Position.Y)
+		end
+	end
+end)
+
+UserInputService.InputEnded:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 then
+		pickingWheel = false
+		pickingValue = false
+	end
+end)
+
+-- ==================== NHẬP TỌA ĐỘ (X, Y) ĐỂ LẤY MÀU ====================
+local coordXBox = Instance.new("TextBox")
+coordXBox.Size = UDim2.new(0, 62, 0, 34)
+coordXBox.Position = UDim2.new(0, 244, 0, 58)
+coordXBox.BackgroundColor3 = Color3.fromRGB(26, 30, 42)
+coordXBox.PlaceholderText = "X"
+coordXBox.Text = ""
+coordXBox.TextColor3 = Color3.fromRGB(255, 255, 255)
+coordXBox.PlaceholderColor3 = Color3.fromRGB(130, 140, 165)
+coordXBox.Font = Enum.Font.GothamBold
+coordXBox.TextSize = 12
+coordXBox.BorderSizePixel = 0
+coordXBox.Parent = mainFrame
+
+local cxCorner = Instance.new("UICorner")
+cxCorner.CornerRadius = UDim.new(0, 8)
+cxCorner.Parent = coordXBox
+
+local coordYBox = Instance.new("TextBox")
+coordYBox.Size = UDim2.new(0, 62, 0, 34)
+coordYBox.Position = UDim2.new(0, 312, 0, 58)
+coordYBox.BackgroundColor3 = Color3.fromRGB(26, 30, 42)
+coordYBox.PlaceholderText = "Y"
+coordYBox.Text = ""
+coordYBox.TextColor3 = Color3.fromRGB(255, 255, 255)
+coordYBox.PlaceholderColor3 = Color3.fromRGB(130, 140, 165)
+coordYBox.Font = Enum.Font.GothamBold
+coordYBox.TextSize = 12
+coordYBox.BorderSizePixel = 0
+coordYBox.Parent = mainFrame
+
+local cyCorner = Instance.new("UICorner")
+cyCorner.CornerRadius = UDim.new(0, 8)
+cyCorner.Parent = coordYBox
+
+local pickCoordBtn = Instance.new("TextButton")
+pickCoordBtn.Size = UDim2.new(0, 54, 0, 34)
+pickCoordBtn.Position = UDim2.new(0, 380, 0, 58)
+pickCoordBtn.BackgroundColor3 = Color3.fromRGB(78, 125, 235)
+pickCoordBtn.Text = "Lấy"
+pickCoordBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+pickCoordBtn.Font = Enum.Font.GothamBold
+pickCoordBtn.TextSize = 12
+pickCoordBtn.BorderSizePixel = 0
+pickCoordBtn.Parent = mainFrame
+
+local pickBtnCorner = Instance.new("UICorner")
+pickBtnCorner.CornerRadius = UDim.new(0, 8)
+pickBtnCorner.Parent = pickCoordBtn
+
+-- ==================== BẢNG MÀU KHÔNG GIỚI HẠN (W/B + VÔ HẠN) ====================
+local paletteLabel = Instance.new("TextLabel")
+paletteLabel.Size = UDim2.new(0, 230, 0, 18)
+paletteLabel.Position = UDim2.new(0, 204, 0, 98)
+paletteLabel.BackgroundTransparency = 1
+paletteLabel.Text = "BẢNG MÀU (W/B + KHÔNG GIỚI HẠN)"
+paletteLabel.TextXAlignment = Enum.TextXAlignment.Left
+paletteLabel.TextColor3 = Color3.fromRGB(175, 185, 210)
+paletteLabel.Font = Enum.Font.GothamBold
+paletteLabel.TextSize = 10
+paletteLabel.Parent = mainFrame
+
+local paletteBox = Instance.new("ScrollingFrame")
+paletteBox.Size = UDim2.new(0, 230, 0, 102)
+paletteBox.Position = UDim2.new(0, 204, 0, 118)
+paletteBox.BackgroundColor3 = Color3.fromRGB(24, 28, 39)
+paletteBox.BorderSizePixel = 0
+paletteBox.ScrollBarThickness = 4
+paletteBox.CanvasSize = UDim2.new(0, 0, 0, 0)
+paletteBox.AutomaticCanvasSize = Enum.AutomaticSize.Y
+paletteBox.Parent = mainFrame
+
+local paletteCorner = Instance.new("UICorner")
+paletteCorner.CornerRadius = UDim.new(0, 12)
+paletteCorner.Parent = paletteBox
+
+local gridLayout = Instance.new("UIGridLayout")
+gridLayout.CellSize = UDim2.new(0, 32, 0, 32)
+gridLayout.CellPadding = UDim2.new(0, 6, 0, 6)
+gridLayout.Parent = paletteBox
+
+local gridPad = Instance.new("UIPadding")
+gridPad.PaddingTop = UDim.new(0, 8)
+gridPad.PaddingLeft = UDim.new(0, 8)
+gridPad.PaddingBottom = UDim.new(0, 8)
+gridPad.Parent = paletteBox
+
+local function syncPickerFromColor(col: Color3)
+	local h, s, v = col:ToHSV()
+	currentHue = h
+	currentSat = s
+	currentVal = v
+	selectedColor = col
+	wheelPicker.BackgroundColor3 = col
+	valKnob.BackgroundColor3 = col
+	currentColorSwatch.BackgroundColor3 = col
+
+	local radius = colorWheel.AbsoluteSize.X / 2
+	if radius > 0 then
+		local angle = (h * math.pi * 2) - math.pi
+		local dist = math.clamp(s, 0.2, 1) * radius
+		local x = math.cos(angle) * dist
+		local y = math.sin(angle) * dist
+		wheelPicker.Position = UDim2.new(0, radius + x - 7.5, 0, radius + y - 7.5)
+	end
+
+	local ratio = math.clamp((1 - v) / 0.92, 0, 1)
+	valKnob.Position = UDim2.new(0.5, -11, ratio, -6)
+end
+
+-- Lấy màu theo tọa độ màn hình (X, Y)
+pickCoordBtn.MouseButton1Click:Connect(function()
+	local xVal = tonumber(coordXBox.Text)
+	local yVal = tonumber(coordYBox.Text)
+	if not xVal or not yVal then return end
+
+	local pt = Vector2.new(xVal, yVal)
+	-- Nếu tọa độ rơi vào vòng tròn màu thì lấy trực tiếp theo vị trí trên vòng tròn
+	local radius = colorWheel.AbsoluteSize.X / 2
+	local center = colorWheel.AbsolutePosition + Vector2.new(radius, radius)
+	if radius > 0 and (pt - center).Magnitude <= radius then
+		updateFromWheel(pt)
+		return
+	end
+
+	-- Nếu rơi vào ô màu nào trong menu thì lấy màu của ô đó
+	for _, guiObj in ipairs(screenGui:GetDescendants()) do
+		if guiObj:IsA("GuiObject") and guiObj.Visible and guiObj ~= mainFrame and guiObj ~= screenGui then
+			local p = guiObj.AbsolutePosition
+			local s = guiObj.AbsoluteSize
+			if pt.X >= p.X and pt.X <= p.X + s.X and pt.Y >= p.Y and pt.Y <= p.Y + s.Y then
+				if guiObj:IsA("TextButton") and guiObj.BackgroundColor3 then
+					syncPickerFromColor(guiObj.BackgroundColor3)
+					return
+				end
+			end
+		end
+	end
+
+	-- Ngoài vùng ô màu: ánh xạ tọa độ X, Y ra không gian màu (Hue, Value) để luôn có màu hợp lệ
+	local vp = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1920, 1080)
+	local nx = math.clamp(xVal / math.max(vp.X, 1), 0, 1)
+	local ny = math.clamp(yVal / math.max(vp.Y, 1), 0, 1)
+	currentHue = nx
+	currentSat = 0.9
+	currentVal = math.clamp(1 - (ny * 0.85), 0.15, 1)
+	refreshSelectedHSV()
+end)
+
+local function renderSavedPalette()
+	for _, child in ipairs(paletteBox:GetChildren()) do
+		if child:IsA("TextButton") then
+			child:Destroy()
+		end
+	end
+
+	for i, col in ipairs(lockedColors) do
+		local btn = Instance.new("TextButton")
+		btn.BackgroundColor3 = col
+		btn.Text = i == 1 and "W" or "B"
+		btn.TextColor3 = i == 1 and Color3.fromRGB(20, 20, 20) or Color3.fromRGB(255, 255, 255)
+		btn.Font = Enum.Font.GothamBold
+		btn.TextSize = 12
+		btn.BorderSizePixel = 0
+		btn.Parent = paletteBox
+
+		local c = Instance.new("UICorner")
+		c.CornerRadius = UDim.new(1, 0)
+		c.Parent = btn
+
+		btn.MouseButton1Click:Connect(function()
+			syncPickerFromColor(col)
+		end)
+	end
+
+	for _, col in ipairs(addedColors) do
+		local btn = Instance.new("TextButton")
+		btn.BackgroundColor3 = col
+		btn.Text = ""
+		btn.BorderSizePixel = 0
+		btn.Parent = paletteBox
+
+		local c = Instance.new("UICorner")
+		c.CornerRadius = UDim.new(1, 0)
+		c.Parent = btn
+
+		btn.MouseButton1Click:Connect(function()
+			syncPickerFromColor(col)
+		end)
+	end
+end
+
+renderSavedPalette()
+
+-- ==================== GÁN THỦ CÔNG & MÀU ĐÃ XÁC NHẬN ====================
+local manualTitle = Instance.new("TextLabel")
+manualTitle.Size = UDim2.new(0, 236, 0, 18)
+manualTitle.Position = UDim2.new(0, 446, 0, 58)
+manualTitle.BackgroundTransparency = 1
+manualTitle.Text = "GÁN MÀU CHO NHÓM HIỆU ỨNG"
+manualTitle.TextXAlignment = Enum.TextXAlignment.Left
+manualTitle.TextColor3 = Color3.fromRGB(175, 185, 210)
+manualTitle.Font = Enum.Font.GothamBold
+manualTitle.TextSize = 11
+manualTitle.Parent = mainFrame
+
+local groupButtons: { [string]: TextButton } = {}
+local groupSwatchDots: { [string]: Frame } = {}
+
+local groupConfigs = {
+	{ Key = "ParticleTrail", Short = "Particle / Trail", X = 446 },
+	{ Key = "BeamLight",     Short = "Beam / Light",     X = 526 },
+	{ Key = "PartMesh",      Short = "Part / Mesh",      X = 606 }
+}
+
+local function refreshGroupButtonsUI()
+	for _, cfg in ipairs(groupConfigs) do
+		local btn = groupButtons[cfg.Key]
+		local dot = groupSwatchDots[cfg.Key]
+		if btn and dot then
+			dot.BackgroundColor3 = groupAssignments[cfg.Key] or Color3.fromRGB(48, 54, 72)
+			btn.BackgroundColor3 = (activeGroupKey == cfg.Key) and Color3.fromRGB(52, 92, 165) or Color3.fromRGB(27, 31, 43)
+		end
+	end
+end
+
+for _, cfg in ipairs(groupConfigs) do
+	local gBtn = Instance.new("TextButton")
+	gBtn.Size = UDim2.new(0, 74, 0, 42)
+	gBtn.Position = UDim2.new(0, cfg.X, 0, 80)
+	gBtn.BackgroundColor3 = Color3.fromRGB(27, 31, 43)
+	gBtn.Text = cfg.Short
+	gBtn.TextWrapped = true
+	gBtn.TextColor3 = Color3.fromRGB(242, 246, 255)
+	gBtn.Font = Enum.Font.GothamBold
+	gBtn.TextSize = 10
+	gBtn.BorderSizePixel = 0
+	gBtn.Parent = mainFrame
+
+	local gc = Instance.new("UICorner")
+	gc.CornerRadius = UDim.new(0, 8)
+	gc.Parent = gBtn
+
+	local dot = Instance.new("Frame")
+	dot.Size = UDim2.new(0, 14, 0, 14)
+	dot.Position = UDim2.new(1, -7, 0, -5)
+	dot.BackgroundColor3 = Color3.fromRGB(48, 54, 72)
+	dot.BorderSizePixel = 0
+	dot.ZIndex = 4
+	dot.Parent = gBtn
+
+	local dc = Instance.new("UICorner")
+	dc.CornerRadius = UDim.new(1, 0)
+	dc.Parent = dot
+
+	local ds = Instance.new("UIStroke")
+	ds.Thickness = 1.5
+	ds.Color = Color3.fromRGB(255, 255, 255)
+	ds.Parent = dot
+
+	groupButtons[cfg.Key] = gBtn
+	groupSwatchDots[cfg.Key] = dot
+
+	gBtn.MouseButton1Click:Connect(function()
+		activeGroupKey = cfg.Key
+		if groupAssignments[cfg.Key] then
+			syncPickerFromColor(groupAssignments[cfg.Key])
+		end
+		refreshGroupButtonsUI()
+	end)
+end
+
+refreshGroupButtonsUI()
+
+local assignGroupBtn = Instance.new("TextButton")
+assignGroupBtn.Size = UDim2.new(0, 234, 0, 28)
+assignGroupBtn.Position = UDim2.new(0, 446, 0, 128)
+assignGroupBtn.BackgroundColor3 = Color3.fromRGB(98, 72, 205)
+assignGroupBtn.Text = "Gán màu vào nhóm đang chọn"
+assignGroupBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+assignGroupBtn.Font = Enum.Font.GothamBold
+assignGroupBtn.TextSize = 11
+assignGroupBtn.BorderSizePixel = 0
+assignGroupBtn.Parent = mainFrame
+
+local assignCorner = Instance.new("UICorner")
+assignCorner.CornerRadius = UDim.new(0, 8)
+assignCorner.Parent = assignGroupBtn
+
+local confirmedTitle = Instance.new("TextLabel")
+confirmedTitle.Size = UDim2.new(0, 234, 0, 18)
+confirmedTitle.Position = UDim2.new(0, 446, 0, 160)
+confirmedTitle.BackgroundTransparency = 1
+confirmedTitle.Text = "MÀU ĐÃ XÁC NHẬN (BẤM ĐỂ GỠ)"
+confirmedTitle.TextXAlignment = Enum.TextXAlignment.Left
+confirmedTitle.TextColor3 = Color3.fromRGB(175, 185, 210)
+confirmedTitle.Font = Enum.Font.GothamBold
+confirmedTitle.TextSize = 10
+confirmedTitle.Parent = mainFrame
+
+local confirmedList = Instance.new("ScrollingFrame")
+confirmedList.Size = UDim2.new(0, 234, 0, 40)
+confirmedList.Position = UDim2.new(0, 446, 0, 180)
+confirmedList.BackgroundColor3 = Color3.fromRGB(24, 28, 39)
+confirmedList.BorderSizePixel = 0
+confirmedList.ScrollBarThickness = 2
+confirmedList.CanvasSize = UDim2.new(0, 0, 0, 0)
+confirmedList.AutomaticCanvasSize = Enum.AutomaticSize.X
+confirmedList.ScrollingDirection = Enum.ScrollingDirection.X
+confirmedList.Parent = mainFrame
+
+local confCorner = Instance.new("UICorner")
+confCorner.CornerRadius = UDim.new(0, 10)
+confCorner.Parent = confirmedList
+
+local confLayout = Instance.new("UIListLayout")
+confLayout.FillDirection = Enum.FillDirection.Horizontal
+confLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+confLayout.Padding = UDim.new(0, 6)
+confLayout.Parent = confirmedList
+
+local confPad = Instance.new("UIPadding")
+confPad.PaddingLeft = UDim.new(0, 8)
+confPad.PaddingRight = UDim.new(0, 8)
+confPad.Parent = confirmedList
+
+local function rebuildConfirmedListAndReapply()
+	for _, child in ipairs(confirmedList:GetChildren()) do
+		if child:IsA("TextButton") then
+			child:Destroy()
+		end
+	end
+
+	for idx, col in ipairs(confirmedColors) do
+		local chip = Instance.new("TextButton")
+		chip.Size = UDim2.new(0, 26, 0, 26)
+		chip.BackgroundColor3 = col
+		chip.Text = "×"
+		chip.TextColor3 = Color3.fromRGB(255, 255, 255)
+		chip.Font = Enum.Font.GothamBold
+		chip.TextSize = 13
+		chip.BorderSizePixel = 0
+		chip.Parent = confirmedList
+
+		local c = Instance.new("UICorner")
+		c.CornerRadius = UDim.new(1, 0)
+		c.Parent = chip
+
+		local chipStroke = Instance.new("UIStroke")
+		chipStroke.Thickness = 1.2
+		chipStroke.Color = Color3.fromRGB(255, 255, 255)
+		chipStroke.Transparency = 0.55
+		chipStroke.Parent = chip
+
+		chip.MouseButton1Click:Connect(function()
+			local removedColor = confirmedColors[idx]
+			table.remove(confirmedColors, idx)
+			for k, gCol in pairs(groupAssignments) do
+				if gCol == removedColor then
+					groupAssignments[k] = nil
+				end
+			end
+			refreshGroupButtonsUI()
+			resetAllColors()
+			if #confirmedColors == 0 then
+				isApplied = false
+			end
+			rebuildConfirmedListAndReapply()
+		end)
+	end
+
+	if isApplied then
+		applyAssignedColorsEverywhere()
+	end
+end
+
+local function makeBtn(text: string, xPos: number, yPos: number, w: number, h: number, bg: Color3)
+	local b = Instance.new("TextButton")
+	b.Size = UDim2.new(0, w, 0, h)
+	b.Position = UDim2.new(0, xPos, 0, yPos)
+	b.BackgroundColor3 = bg
+	b.Text = text
+	b.TextColor3 = Color3.fromRGB(255, 255, 255)
+	b.Font = Enum.Font.GothamBold
+	b.TextSize = 12
+	b.BorderSizePixel = 0
+	b.Parent = mainFrame
+
+	local cr = Instance.new("UICorner")
+	cr.CornerRadius = UDim.new(0, 10)
+	cr.Parent = b
+	return b
+end
+
+local addBtn = makeBtn("+ Thêm màu (0)", 20, 256, 200, 44, Color3.fromRGB(52, 115, 235))
+local confirmBtn = makeBtn("Xác nhận đổi", 230, 256, 204, 44, Color3.fromRGB(38, 175, 98))
+local clearChangedBtn = makeBtn("Xóa màu đổi", 446, 236, 112, 64, Color3.fromRGB(215, 130, 35))
+local clearAllBtn = makeBtn("Xóa tất cả", 566, 236, 114, 64, Color3.fromRGB(195, 55, 65))
+
+assignGroupBtn.MouseButton1Click:Connect(function()
+	groupAssignments[activeGroupKey] = selectedColor
+	refreshGroupButtonsUI()
+end)
+
+addBtn.MouseButton1Click:Connect(function()
+	table.insert(addedColors, selectedColor)
+	addBtn.Text = "+ Thêm màu (" .. #addedColors .. ")"
+	renderSavedPalette()
+end)
+
+confirmBtn.MouseButton1Click:Connect(function()
+	isApplied = true
+	table.insert(confirmedColors, selectedColor)
+	resetAllColors()
+	rebuildConfirmedListAndReapply()
+end)
+
+clearChangedBtn.MouseButton1Click:Connect(function()
+	isApplied = false
+	table.clear(confirmedColors)
+	groupAssignments.ParticleTrail = nil
+	groupAssignments.BeamLight = nil
+	groupAssignments.PartMesh = nil
+	refreshGroupButtonsUI()
+	resetAllColors()
+	rebuildConfirmedListAndReapply()
+end)
+
+clearAllBtn.MouseButton1Click:Connect(function()
+	table.clear(addedColors)
+	addBtn.Text = "+ Thêm màu (0)"
+	renderSavedPalette()
+
+	isApplied = false
+	table.clear(confirmedColors)
+	groupAssignments.ParticleTrail = nil
+	groupAssignments.BeamLight = nil
+	groupAssignments.PartMesh = nil
+	refreshGroupButtonsUI()
+	resetAllColors()
+	rebuildConfirmedListAndReapply()
+end)
+
+workspace.DescendantAdded:Connect(function(desc)
+	if not isApplied then return end
+	if getGroupKeyForObject(desc) then
+		colorizeObjectWithAssignedColor(desc)
+		local root = desc:FindFirstAncestorOfClass("Model") or desc:FindFirstAncestorOfClass("Folder") or desc.Parent
+		if root and root ~= workspace then
+			watchEffectRoot(root)
+		end
+	end
+end)
